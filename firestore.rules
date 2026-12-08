@@ -1,0 +1,120 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidClaimId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 96 && id.matches('^[0-9a-f]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll(['uid', 'name', 'nameLower', 'claimId', 'bestScore', 'claimedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'nameLower', 'claimId', 'bestScore', 'claimedAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 12
+        && data.nameLower is string
+        && data.nameLower.size() >= 2
+        && data.nameLower.size() <= 12
+        && data.nameLower == data.name.lower()
+        && isValidClaimId(data.claimId)
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 10000000
+        && data.claimedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNameClaim(data) {
+      return data.keys().hasAll(['uid', 'name', 'nameLower', 'claimedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'nameLower', 'claimedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 12
+        && data.nameLower is string
+        && data.nameLower.size() >= 2
+        && data.nameLower.size() <= 12
+        && data.nameLower == data.name.lower()
+        && data.claimedAt is timestamp;
+    }
+
+    match /players/{uid} {
+      // Public leaderboard profiles contain no PII (no email/phone/address)
+      allow get: if isValidId(uid);
+      allow list: if resource.data.bestScore >= 0;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayer(incoming())
+        && incoming().claimedAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId))
+        && getAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId)).data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId)).data.nameLower == incoming().nameLower;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayer(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().name == existing().name
+        && incoming().nameLower == existing().nameLower
+        && incoming().claimId == existing().claimId
+        && incoming().claimedAt == existing().claimedAt
+        && incoming().bestScore >= existing().bestScore
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    match /nameClaims/{claimId} {
+      // Allows checking whether a chosen player name is already taken
+      allow get: if isValidClaimId(claimId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidClaimId(claimId)
+        && isValidNameClaim(incoming())
+        && incoming().claimedAt == request.time
+        && existsAfter(/databases/$(database)/documents/players/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.claimId == claimId
+        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.nameLower == incoming().nameLower;
+
+      allow update, delete: if false;
+    }
+  }
+}

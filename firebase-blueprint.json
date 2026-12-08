@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public arcade profile and best score for a signed-in CAT RUN player. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Unique display name chosen by the player (2 to 12 characters).",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "nameLower": {
+          "type": "string",
+          "description": "Lowercase canonical version of the player name used for case-insensitive uniqueness.",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "claimId": {
+          "type": "string",
+          "description": "Hex-encoded lowercase name key matching the corresponding document in nameClaims.",
+          "minLength": 4,
+          "maxLength": 96,
+          "pattern": "^[0-9a-f]+$"
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Highest score achieved by this player."
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player first claimed their name."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile or best-score update."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "nameLower",
+        "claimId",
+        "bestScore",
+        "claimedAt",
+        "updatedAt"
+      ]
+    },
+    "NameClaim": {
+      "title": "NameClaim",
+      "description": "Atomic case-insensitive unique name lock keyed by hex-encoded lowercase name.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID that claimed this name.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Original cased display name.",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "nameLower": {
+          "type": "string",
+          "description": "Lowercase key of the claimed name.",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the name was claimed."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "nameLower",
+        "claimedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": {
+      "schema": {
+        "$ref": "#/entities/PlayerProfile"
+      },
+      "description": "Player profiles and best scores indexed by Firebase Auth UID."
+    },
+    "/nameClaims/{claimId}": {
+      "schema": {
+        "$ref": "#/entities/NameClaim"
+      },
+      "description": "Unique name locks ensuring first-come-first-served case-insensitive uniqueness."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CAT RUN",
+  "description": "An arcade endless-runner starring Pika dashing through a dusk-lit city.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
