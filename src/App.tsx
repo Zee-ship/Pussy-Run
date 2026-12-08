@@ -281,7 +281,7 @@ export default function App() {
         return;
       }
 
-      if (authUser && sharedDbAvailable) {
+      if (authUser) {
         setClaimingBusy(true);
         try {
           const claimed = await claimPlayerName(
@@ -289,6 +289,7 @@ export default function App() {
             cleaned,
             readLocalBestScore()
           );
+          setSharedDbAvailable(true);
           setProfile(claimed);
           writeLocalPlayerName(claimed.name);
           await refreshLeaderboard(authUser.uid, claimed.name);
