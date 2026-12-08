@@ -293,6 +293,8 @@ export async function updatePlayerBestScore(
   }
 }
 
+const HIDDEN_TEST_NAMES = new Set(['zyy', 'zyyy']);
+
 export async function fetchLeaderboard(
   currentUid?: string | null
 ): Promise<LeaderboardEntry[]> {
@@ -305,15 +307,17 @@ export async function fetchLeaderboard(
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        name: String(data.name ?? 'Player'),
-        bestScore: Number(data.bestScore ?? 0),
-        isCurrentUser: Boolean(currentUid && d.id === currentUid),
-      };
-    });
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name ?? 'Player'),
+          bestScore: Number(data.bestScore ?? 0),
+          isCurrentUser: Boolean(currentUid && d.id === currentUid),
+        };
+      })
+      .filter((entry) => !HIDDEN_TEST_NAMES.has(entry.name.trim().toLowerCase()));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -374,7 +378,8 @@ export function readLocalLeaderboard(currentName?: string): LeaderboardEntry[] {
         (item) =>
           item &&
           typeof item.name === 'string' &&
-          typeof item.bestScore === 'number'
+          typeof item.bestScore === 'number' &&
+          !HIDDEN_TEST_NAMES.has(item.name.trim().toLowerCase())
       )
       .sort((a, b) => b.bestScore - a.bestScore)
       .slice(0, 100)
@@ -416,13 +421,17 @@ export function upsertLocalLeaderboard(
     list = [];
   }
 
-  const existingIdx = list.findIndex((x) => x.name.toLowerCase() === lower);
-  if (existingIdx >= 0) {
-    if (safeScore > list[existingIdx].bestScore) {
-      list[existingIdx].bestScore = safeScore;
+  list = list.filter((x) => !HIDDEN_TEST_NAMES.has(x.name.trim().toLowerCase()));
+
+  if (!HIDDEN_TEST_NAMES.has(lower)) {
+    const existingIdx = list.findIndex((x) => x.name.toLowerCase() === lower);
+    if (existingIdx >= 0) {
+      if (safeScore > list[existingIdx].bestScore) {
+        list[existingIdx].bestScore = safeScore;
+      }
+    } else {
+      list.push({ name: clean, bestScore: safeScore });
     }
-  } else {
-    list.push({ name: clean, bestScore: safeScore });
   }
 
   list.sort((a, b) => b.bestScore - a.bestScore);
