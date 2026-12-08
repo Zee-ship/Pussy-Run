@@ -1,13 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
   collection,
   doc,
   getDoc,
@@ -34,8 +26,6 @@ export const db =
         firebaseConfig.firestoreDatabaseId
       )
     : getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-const googleProvider = new GoogleAuthProvider();
 
 export enum OperationType {
   CREATE = 'create',
@@ -70,18 +60,7 @@ export function handleFirestoreError(
 ): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+    authInfo: {},
     operationType,
     path,
   };
@@ -143,19 +122,50 @@ export function encodeNameClaimId(nameLower: string): string {
   return hex;
 }
 
-export function subscribeToAuth(
-  callback: (user: User | null) => void
-): () => void {
-  return onAuthStateChanged(auth, callback);
+const LS_PLAYER_ID_KEY = 'pussyrun_player_id_v1';
+
+function generatePlayerId(): string {
+  try {
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return `p_${hex}`;
+  } catch {
+    return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export function getOrCreateLocalPlayerId(): string {
+  try {
+    const existing = window.localStorage.getItem(LS_PLAYER_ID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{4,128}$/.test(existing)) {
+      return existing;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  const fresh = generatePlayerId();
+  try {
+    window.localStorage.setItem(LS_PLAYER_ID_KEY, fresh);
+  } catch {
+    // Ignore storage errors
+  }
+  return fresh;
 }
 
-export async function signOutUser(): Promise<void> {
-  await signOut(auth);
+export function resetLocalPlayerIdentity(): string {
+  const fresh = generatePlayerId();
+  try {
+    window.localStorage.setItem(LS_PLAYER_ID_KEY, fresh);
+    window.localStorage.removeItem(LS_NAME_KEY);
+    window.localStorage.removeItem(LS_BEST_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return fresh;
 }
 
 export async function fetchPlayerProfile(
@@ -283,7 +293,7 @@ export async function updatePlayerBestScore(
   }
 }
 
-export async function fetchTopThreeLeaderboard(
+export async function fetchLeaderboard(
   currentUid?: string | null
 ): Promise<LeaderboardEntry[]> {
   const path = 'players';
@@ -292,7 +302,7 @@ export async function fetchTopThreeLeaderboard(
       collection(db, 'players'),
       where('bestScore', '>=', 0),
       orderBy('bestScore', 'desc'),
-      limit(3)
+      limit(100)
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
@@ -367,7 +377,7 @@ export function readLocalLeaderboard(currentName?: string): LeaderboardEntry[] {
           typeof item.bestScore === 'number'
       )
       .sort((a, b) => b.bestScore - a.bestScore)
-      .slice(0, 3)
+      .slice(0, 100)
       .map((item, idx) => ({
         id: `local-${idx}-${item.name.toLowerCase()}`,
         name: item.name,
@@ -416,15 +426,15 @@ export function upsertLocalLeaderboard(
   }
 
   list.sort((a, b) => b.bestScore - a.bestScore);
-  const top3 = list.slice(0, 3);
+  const allEntries = list.slice(0, 100);
 
   try {
-    window.localStorage.setItem(LS_BOARD_KEY, JSON.stringify(top3));
+    window.localStorage.setItem(LS_BOARD_KEY, JSON.stringify(allEntries));
   } catch {
     // Ignore storage errors
   }
 
-  return top3.map((item, idx) => ({
+  return allEntries.map((item, idx) => ({
     id: `local-${idx}-${item.name.toLowerCase()}`,
     name: item.name,
     bestScore: item.bestScore,

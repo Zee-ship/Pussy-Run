@@ -2,12 +2,12 @@
   "entities": {
     "PlayerProfile": {
       "title": "PlayerProfile",
-      "description": "Public arcade profile and best score for a signed-in CAT RUN player. Contains no PII.",
+      "description": "Public arcade profile and best score for a PUSSY RUN player. Contains no PII.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID of the player.",
+          "description": "Client-generated unique runner ID of the player.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"

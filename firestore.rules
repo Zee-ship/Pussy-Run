@@ -23,23 +23,11 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isOwner(uid) {
-      return isSignedIn() && request.auth.uid == uid;
-    }
-
-    function isValidPlayer(data) {
+    function isValidPlayer(data, uid) {
       return data.keys().hasAll(['uid', 'name', 'nameLower', 'claimId', 'bestScore', 'claimedAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'name', 'nameLower', 'claimId', 'bestScore', 'claimedAt', 'updatedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
+        && data.uid == uid
         && data.name is string
         && data.name.size() >= 2
         && data.name.size() <= 12
@@ -59,7 +47,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'name', 'nameLower', 'claimedAt'])
         && data.keys().hasOnly(['uid', 'name', 'nameLower', 'claimedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.name is string
         && data.name.size() >= 2
         && data.name.size() <= 12
@@ -75,20 +62,16 @@ service cloud.firestore {
       allow get: if isValidId(uid);
       allow list: if resource.data.bestScore >= 0;
 
-      allow create: if isVerifiedUser()
-        && isValidId(uid)
-        && isOwner(uid)
-        && isValidPlayer(incoming())
+      allow create: if isValidId(uid)
+        && isValidPlayer(incoming(), uid)
         && incoming().claimedAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId))
-        && getAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId)).data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId)).data.uid == uid
         && getAfter(/databases/$(database)/documents/nameClaims/$(incoming().claimId)).data.nameLower == incoming().nameLower;
 
-      allow update: if isVerifiedUser()
-        && isValidId(uid)
-        && isOwner(uid)
-        && isValidPlayer(incoming())
+      allow update: if isValidId(uid)
+        && isValidPlayer(incoming(), uid)
         && incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'updatedAt'])
         && incoming().uid == existing().uid
         && incoming().name == existing().name
@@ -106,13 +89,12 @@ service cloud.firestore {
       allow get: if isValidClaimId(claimId);
       allow list: if false;
 
-      allow create: if isVerifiedUser()
-        && isValidClaimId(claimId)
+      allow create: if isValidClaimId(claimId)
         && isValidNameClaim(incoming())
         && incoming().claimedAt == request.time
-        && existsAfter(/databases/$(database)/documents/players/$(request.auth.uid))
-        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.claimId == claimId
-        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.nameLower == incoming().nameLower;
+        && existsAfter(/databases/$(database)/documents/players/$(incoming().uid))
+        && getAfter(/databases/$(database)/documents/players/$(incoming().uid)).data.claimId == claimId
+        && getAfter(/databases/$(database)/documents/players/$(incoming().uid)).data.nameLower == incoming().nameLower;
 
       allow update, delete: if false;
     }

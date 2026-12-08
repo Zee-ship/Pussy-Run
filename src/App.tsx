@@ -1,13 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Check,
   Copy,
   Image as ImageIcon,
   Link2,
   Lock,
-  LogIn,
-  LogOut,
   Magnet,
   Pause,
   Play,
@@ -29,16 +26,15 @@ import { CatRunEngine } from './game/engine';
 import type { GameSnapshot } from './game/types';
 import {
   claimPlayerName,
+  fetchLeaderboard,
   fetchPlayerProfile,
-  fetchTopThreeLeaderboard,
+  getOrCreateLocalPlayerId,
   NameTakenError,
   normalizePlayerName,
   readLocalBestScore,
   readLocalLeaderboard,
   readLocalPlayerName,
-  signInWithGoogle,
-  signOutUser,
-  subscribeToAuth,
+  resetLocalPlayerIdentity,
   updatePlayerBestScore,
   upsertLocalLeaderboard,
   validatePlayerName,
@@ -53,19 +49,18 @@ export default function App() {
   const engineRef = useRef<CatRunEngine | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [playerId, setPlayerId] = useState<string>(() =>
+    getOrCreateLocalPlayerId()
+  );
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [guestName, setGuestName] = useState<string>(() => readLocalPlayerName());
-  const [nameDraft, setNameDraft] = useState<string>('');
+  const [nameDraft, setNameDraft] = useState<string>(() => readLocalPlayerName());
   const [nameError, setNameError] = useState<string>('');
-  const [authBusy, setAuthBusy] = useState(false);
   const [claimingBusy, setClaimingBusy] = useState(false);
 
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(() =>
     readLocalLeaderboard(readLocalPlayerName())
   );
-  const [sharedDbAvailable, setSharedDbAvailable] = useState(true);
   const [muted, setMuted] = useState(false);
 
   const [customShareUrl, setCustomShareUrl] = useState<string>(() => {
@@ -104,70 +99,70 @@ export default function App() {
   }));
 
   const activePlayerName = useMemo(() => {
-    if (authUser && profile?.name) return profile.name;
-    if (!authUser && guestName) return guestName;
+    if (profile?.name) return profile.name;
+    if (guestName) return guestName;
     return '';
-  }, [authUser, profile, guestName]);
+  }, [profile, guestName]);
 
   const isNameLocked = Boolean(activePlayerName);
 
   // Sync Refs for engine callbacks without recreating engine
-  const authUserRef = useRef<User | null>(null);
+  const playerIdRef = useRef<string>(playerId);
   const profileRef = useRef<PlayerProfile | null>(null);
   const guestNameRef = useRef<string>('');
 
   useEffect(() => {
-    authUserRef.current = authUser;
+    playerIdRef.current = playerId;
     profileRef.current = profile;
     guestNameRef.current = guestName;
-  }, [authUser, profile, guestName]);
+  }, [playerId, profile, guestName]);
 
   const refreshLeaderboard = useCallback(
     async (uid?: string | null, fallbackName?: string) => {
       try {
-        const top3 = await fetchTopThreeLeaderboard(uid);
-        setSharedDbAvailable(true);
-        if (top3.length > 0) {
-          setLeaderboard(top3);
+        const entries = await fetchLeaderboard(uid);
+        if (entries.length > 0) {
+          setLeaderboard(entries);
           return;
         }
       } catch {
-        setSharedDbAvailable(false);
+        // Fallback to local leaderboard if offline
       }
       setLeaderboard(readLocalLeaderboard(fallbackName));
     },
     []
   );
 
-  // Subscribe to Firebase Auth state
+  // Load saved player profile & global leaderboard on startup
   useEffect(() => {
-    const unsub = subscribeToAuth(async (user) => {
-      setAuthUser(user);
-      if (user) {
-        try {
-          const loaded = await fetchPlayerProfile(user.uid);
-          setProfile(loaded);
-          if (loaded) {
-            const mergedBest = writeLocalBestScore(
-              Math.max(loaded.bestScore, readLocalBestScore())
-            );
-            engineRef.current?.setBestScore(mergedBest);
-            if (mergedBest > loaded.bestScore) {
-              void updatePlayerBestScore(user.uid, mergedBest).catch(() => {});
-            }
+    let active = true;
+    const loadInitial = async () => {
+      try {
+        const loaded = await fetchPlayerProfile(playerId);
+        if (!active) return;
+        setProfile(loaded);
+        if (loaded) {
+          writeLocalPlayerName(loaded.name);
+          setGuestName(loaded.name);
+          const mergedBest = writeLocalBestScore(
+            Math.max(loaded.bestScore, readLocalBestScore())
+          );
+          engineRef.current?.setBestScore(mergedBest);
+          if (mergedBest > loaded.bestScore) {
+            void updatePlayerBestScore(playerId, mergedBest).catch(() => {});
           }
-          await refreshLeaderboard(user.uid, loaded?.name);
-        } catch {
-          setSharedDbAvailable(false);
         }
-      } else {
-        setProfile(null);
-        await refreshLeaderboard(null, readLocalPlayerName());
+        await refreshLeaderboard(playerId, loaded?.name || readLocalPlayerName());
+      } catch {
+        if (!active) return;
+        await refreshLeaderboard(playerId, readLocalPlayerName());
       }
-      setAuthReady(true);
-    });
-    return unsub;
-  }, [refreshLeaderboard]);
+    };
+    void loadInitial();
+    return () => {
+      active = false;
+    };
+  }, [playerId, refreshLeaderboard]);
 
   // Handle Game Over persistence
   const handleGameOverPersist = useCallback(
@@ -178,14 +173,14 @@ export default function App() {
       const updatedBest = writeLocalBestScore(finalSnap.score);
       engineRef.current?.setBestScore(updatedBest);
 
-      const user = authUserRef.current;
+      const pid = playerIdRef.current;
       const prof = profileRef.current;
       const gName = guestNameRef.current;
 
-      if (user && prof) {
+      if (prof) {
         if (finalSnap.score > prof.bestScore) {
           try {
-            await updatePlayerBestScore(user.uid, finalSnap.score);
+            await updatePlayerBestScore(pid, finalSnap.score);
             setProfile((prev) =>
               prev ? { ...prev, bestScore: finalSnap.score } : prev
             );
@@ -193,18 +188,22 @@ export default function App() {
             // Best score still saved locally
           }
         }
-        await refreshLeaderboard(user.uid, prof.name);
-      } else {
-        const display = gName || 'Guest';
-        const localTop = upsertLocalLeaderboard(display, finalSnap.score);
-        if (!sharedDbAvailable || !user) {
-          setLeaderboard(localTop);
-        } else {
-          await refreshLeaderboard(null, display);
+        upsertLocalLeaderboard(prof.name, finalSnap.score);
+        await refreshLeaderboard(pid, prof.name);
+      } else if (gName) {
+        upsertLocalLeaderboard(gName, finalSnap.score);
+        try {
+          const claimed = await claimPlayerName(pid, gName, updatedBest);
+          setProfile(claimed);
+        } catch {
+          // Keep local entry if offline or name already claimed
         }
+        await refreshLeaderboard(pid, gName);
+      } else {
+        await refreshLeaderboard(pid, undefined);
       }
     },
-    [refreshLeaderboard, sharedDbAvailable]
+    [refreshLeaderboard]
   );
 
   // Initialize Canvas 2D Game Engine
@@ -267,56 +266,71 @@ export default function App() {
     }
   }, []);
 
-  const handlePlayStart = useCallback(async () => {
+  const savePlayerName = useCallback(async (): Promise<boolean> => {
     setNameError('');
+    const cleaned = normalizePlayerName(nameDraft);
+    const err = validatePlayerName(cleaned);
+    if (err) {
+      setNameError(err);
+      nameInputRef.current?.focus();
+      return false;
+    }
+
+    setClaimingBusy(true);
+    try {
+      const claimed = await claimPlayerName(
+        playerId,
+        cleaned,
+        readLocalBestScore()
+      );
+      setProfile(claimed);
+      setGuestName(claimed.name);
+      writeLocalPlayerName(claimed.name);
+      upsertLocalLeaderboard(claimed.name, claimed.bestScore);
+      await refreshLeaderboard(playerId, claimed.name);
+      setClaimingBusy(false);
+      return true;
+    } catch (error) {
+      setClaimingBusy(false);
+      if (error instanceof NameTakenError) {
+        setNameError('Name already taken - try another');
+        nameInputRef.current?.focus();
+        return false;
+      }
+      // Fallback to local save if Firestore is temporarily unreachable
+      setGuestName(cleaned);
+      writeLocalPlayerName(cleaned);
+      const localTop = upsertLocalLeaderboard(cleaned, readLocalBestScore());
+      setLeaderboard(localTop);
+      return true;
+    }
+  }, [nameDraft, playerId, refreshLeaderboard]);
+
+  const handleSwitchRunner = useCallback(() => {
+    const nextId = resetLocalPlayerIdentity();
+    setPlayerId(nextId);
+    setProfile(null);
+    setGuestName('');
+    setNameDraft('');
+    setNameError('');
+    engineRef.current?.setBestScore(0);
+    setSnapshot((prev) => ({ ...prev, bestScore: 0, isNewBest: false }));
+    window.setTimeout(() => nameInputRef.current?.focus(), 0);
+  }, []);
+
+  const handlePlayStart = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
 
     if (!isNameLocked) {
-      const cleaned = normalizePlayerName(nameDraft);
-      const err = validatePlayerName(cleaned);
-      if (err) {
-        setNameError(err);
-        nameInputRef.current?.focus();
-        return;
-      }
-
-      if (authUser) {
-        setClaimingBusy(true);
-        try {
-          const claimed = await claimPlayerName(
-            authUser.uid,
-            cleaned,
-            readLocalBestScore()
-          );
-          setSharedDbAvailable(true);
-          setProfile(claimed);
-          writeLocalPlayerName(claimed.name);
-          await refreshLeaderboard(authUser.uid, claimed.name);
-        } catch (error) {
-          setClaimingBusy(false);
-          if (error instanceof NameTakenError) {
-            setNameError('Name already taken - try another');
-          } else {
-            setNameError(
-              error instanceof Error
-                ? error.message
-                : 'Unable to claim name right now.'
-            );
-          }
-          return;
-        }
-        setClaimingBusy(false);
-      } else {
-        setGuestName(cleaned);
-        writeLocalPlayerName(cleaned);
-      }
+      const ok = await savePlayerName();
+      if (!ok) return;
     }
 
     soundEngine.unlock();
     engine.startGame();
     soundEngine.startMusic();
-  }, [isNameLocked, nameDraft, authUser, sharedDbAvailable, refreshLeaderboard]);
+  }, [isNameLocked, savePlayerName]);
 
   const handleRestart = useCallback(() => {
     const engine = engineRef.current;
@@ -394,30 +408,6 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [pauseIfPlaying, handleResume, handleRestart, toggleMute]);
-
-  const handleGoogleSignIn = async () => {
-    setAuthBusy(true);
-    setNameError('');
-    try {
-      await signInWithGoogle();
-    } catch (error) {
-      setNameError(
-        error instanceof Error ? error.message : 'Sign-in cancelled or blocked.'
-      );
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleGoogleSignOut = async () => {
-    setAuthBusy(true);
-    setNameError('');
-    try {
-      await signOutUser();
-    } finally {
-      setAuthBusy(false);
-    }
-  };
 
   const handleShareUrlChange = (val: string) => {
     setCustomShareUrl(val);
@@ -691,34 +681,20 @@ export default function App() {
               </p>
             </div>
 
-            {/* Player Name & Auth Section */}
+            {/* Runner Name Section */}
             <div className="mt-3 rounded-2xl bg-[#160b38]/75 p-3 text-left">
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-amber-200">
                   Runner Name
                 </span>
-                {authReady && (
-                  authUser ? (
-                    <button
-                      type="button"
-                      onClick={handleGoogleSignOut}
-                      disabled={authBusy}
-                      className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-[#2a1a5e] px-2.5 py-1 text-[11px] font-bold text-indigo-100 hover:bg-indigo-800 cursor-pointer"
-                    >
-                      <LogOut className="h-3 w-3" />
-                      <span>Sign out</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleGoogleSignIn}
-                      disabled={authBusy}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#FFD60A]/50 bg-[#2a1a5e] px-2.5 py-1 text-[11px] font-bold text-[#FFD60A] hover:bg-indigo-800 cursor-pointer"
-                    >
-                      <LogIn className="h-3 w-3" />
-                      <span>Sign in for global name</span>
-                    </button>
-                  )
+                {isNameLocked && (
+                  <button
+                    type="button"
+                    onClick={handleSwitchRunner}
+                    className="text-[11px] font-bold text-indigo-200 hover:text-[#FFD60A] cursor-pointer"
+                  >
+                    Change name
+                  </button>
                 )}
               </div>
 
@@ -728,35 +704,47 @@ export default function App() {
                     {activePlayerName}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200">
-                    <Lock className="h-3 w-3" />
-                    <span>{authUser ? 'Verified' : 'Locked'}</span>
+                    {profile ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Lock className="h-3 w-3" />
+                    )}
+                    <span>{profile ? 'On Leaderboard' : 'Saved'}</span>
                   </span>
                 </div>
               ) : (
                 <>
-                  <input
-                    ref={nameInputRef}
-                    type="text"
-                    value={nameDraft}
-                    maxLength={12}
-                    placeholder="Enter name (2–12 chars)"
-                    onChange={(e) => {
-                      setNameDraft(e.target.value);
-                      if (nameError) setNameError('');
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handlePlayStart();
-                      }
-                    }}
-                    className="w-full rounded-full border-2 border-[#FFD60A]/55 bg-[#1a0f40] px-4 py-2 text-base font-bold text-white placeholder-indigo-300/60 outline-none focus:border-[#FFD60A] select-text"
-                  />
-                  {!authUser && (
-                    <p className="mt-1.5 text-[11px] leading-snug text-indigo-200/85">
-                      Playing as guest (saved in browser storage). Name uniqueness is only enforced when signed in to the shared database.
-                    </p>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={nameInputRef}
+                      type="text"
+                      value={nameDraft}
+                      maxLength={12}
+                      placeholder="Enter name (2–12 chars)"
+                      onChange={(e) => {
+                        setNameDraft(e.target.value);
+                        if (nameError) setNameError('');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void savePlayerName();
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-full border-2 border-[#FFD60A]/55 bg-[#1a0f40] px-4 py-2 text-base font-bold text-white placeholder-indigo-300/60 outline-none focus:border-[#FFD60A] select-text"
+                    />
+                    <button
+                      type="button"
+                      disabled={claimingBusy}
+                      onClick={() => void savePlayerName()}
+                      className="btn-chunky shrink-0 rounded-full border-2 border-[#FFD60A]/70 bg-[#2a1a5e] px-4 py-2 text-sm font-extrabold text-[#FFD60A] shadow-[0_3px_0_#140b33] hover:bg-indigo-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {claimingBusy ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-snug text-indigo-200/85">
+                    Save your name to appear on the shared global leaderboard.
+                  </p>
                 </>
               )}
 
@@ -767,10 +755,10 @@ export default function App() {
               )}
             </div>
 
-            {/* Top 3 Leaderboard */}
+            {/* Full Leaderboard */}
             <div className="mt-3 rounded-2xl bg-[#160b38]/80 px-3.5 py-2.5 text-left">
               <div className="mb-1.5 flex items-center justify-between text-xs font-extrabold text-[#FFD60A]">
-                <span>TOP 3 RUNNERS</span>
+                <span>LEADERBOARD{leaderboard.length > 0 ? ` (${leaderboard.length})` : ''}</span>
                 <span className="tabular-nums text-amber-200">
                   YOUR BEST: {snapshot.bestScore}
                 </span>
@@ -780,7 +768,7 @@ export default function App() {
                   No runs recorded yet. Be the first!
                 </p>
               ) : (
-                <div className="space-y-1">
+                <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
                   {leaderboard.map((entry, idx) => (
                     <div
                       key={entry.id}
@@ -892,17 +880,17 @@ export default function App() {
               </div>
             </div>
 
-            {/* Top 3 Leaderboard */}
+            {/* Full Leaderboard */}
             <div className="mt-3.5 rounded-2xl bg-[#160b38]/80 px-3.5 py-2.5 text-left">
               <div className="mb-1.5 text-xs font-extrabold text-[#FFD60A]">
-                TOP 3 RUNNERS
+                LEADERBOARD{leaderboard.length > 0 ? ` (${leaderboard.length})` : ''}
               </div>
               {leaderboard.length === 0 ? (
                 <p className="text-xs text-indigo-200/80">
                   No runs recorded yet.
                 </p>
               ) : (
-                <div className="space-y-1">
+                <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
                   {leaderboard.map((entry, idx) => (
                     <div
                       key={entry.id}
